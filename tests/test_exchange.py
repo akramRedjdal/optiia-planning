@@ -39,13 +39,15 @@ class ExchangeTests(unittest.TestCase):
         uses = Counter((g, pair[b, dt, h]) for b, dt, h, gs in zip(df.Bloc, df.Date, df['Début'], df.Groupes)
                        if (b, dt, h) in pair for g in gs.split(' / '))
         self.assertTrue(all(v == 1 for v in uses.values()))
+        # Créneaux A maximisés : ici un créneau C n'apporte rien, aucun ne doit être pris.
+        self.assertTrue((df['Créneau'] == 'A').all())
         # Un groupe ne fait jamais A sur les deux créneaux d'une paire : le validateur le détecte.
         bad = df.copy()
-        row = bad[(bad.Créneau == 'C') & (bad.Type == 'TD')].iloc[0]
-        p = pair[row.Bloc, row.Date, row['Début']]
-        own = d[(d.paire == p) & (d.unite == 'A')].iloc[0]
-        twin = bad[(bad.Groupes == row.Groupes)].index[0]
-        bad.loc[twin, ['Date', 'Début']] = [own.date, f'{own.heure:02d}:00']
+        row = next(r for r in bad.itertuples() if r.Type == 'TD' and (r.Bloc, r.Date, r.Début) in pair)
+        p = pair[row.Bloc, row.Date, row.Début]
+        other = d[(d.paire == p) & (d.unite != 'A')].iloc[0]
+        twin = bad[(bad.Groupes == row.Groupes) & (bad.index != row.Index) & (bad.Type == 'TD')].index[0]
+        bad.loc[twin, ['Date', 'Début']] = [other.date, f'{other.heure:02d}:00']
         self.assertIn('Rotation : deux séances A pour un même groupe sur une paire',
                       validate(bad, self.team, self.owners, self.mapping, available=av))
 
@@ -64,6 +66,18 @@ class ExchangeTests(unittest.TestCase):
         # Un CM à distance reste interdit en mode présentiel.
         if ((df.Type == 'CM') & (df.Modalité == 'Distance')).any():
             self.assertIn('CM/TP à distance', validate(df, self.team, self.owners, self.mapping, available=av))
+
+    def test_chosen_cm_in_person(self):
+        df, msg = generate(self.team, self.owners, self.mapping, seconds=30, cm=['COURS 1'])
+        self.assertIsNotNone(df, msg)
+        self.assertEqual(validate(df, self.team, self.owners, self.mapping, cm=['COURS 1']), [])
+        self.assertTrue((df.loc[df.Séance == 'COURS 1', 'Modalité'] == 'Présentiel').all())
+        # Un cours imposé en présentiel placé à distance est refusé par le validateur.
+        remote = df[(df.Type == 'CM') & (df.Modalité == 'Distance')]
+        if len(remote):
+            bad = df.copy()
+            bad.loc[remote.index, 'Séance'] = 'COURS 1'
+            self.assertIn('CM/TP à distance', validate(bad, self.team, self.owners, self.mapping, cm=['COURS 1']))
 
     def test_responsable_by_part_and_block(self):
         part = make_owners('partie', 'Akram', 'Igor')

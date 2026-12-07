@@ -26,14 +26,47 @@ PART2_START = 6  # COURS 3 ouvre la partie 2
 GROUPS = {'E3ST/FD': [f'E3-{i}s-S2' for i in range(1, 6)] + ['E3-1t-S2', 'E3-2t-S2', 'E3-1d-S2'],
           'E3E': [f'E3-{i}e-S2' for i in range(1, 7)]}
 RECRUIT = 'Renfort à recruter '
-# Poids de l'objectif : couverture >> distanciel >> jours de présence des intervenants.
-COVER_WEIGHT = 10**6
-DISTANCE_WEIGHT = 1000
+# Poids de l'objectif, par ordre de priorité (chaque poids dépasse le total possible du suivant) :
+# couverture >> distanciel >> séances hors créneau A >> jours de présence des intervenants.
+# PRIORITIES['creneaux_a'] inverse distanciel et créneaux A.
+COVER_WEIGHT = 5 * 10**7
 VISIT_WEIGHT = 1
+PRIORITIES = {'distance': 'Moins de distanciel, puis le plus de créneaux A',
+              'creneaux_a': 'Le plus de créneaux A, puis moins de distanciel'}
+
+
+def weights(priority='distance'):
+    """(poids d'une séance-groupe à distance, poids d'une séance-groupe hors créneau A)."""
+    return (2 * 10**5, 700) if priority != 'creneaux_a' else (700, 2 * 10**5)
 # Créneaux enchaînés le même jour (10h–12h puis 13h–15h : pause déjeuner entre les deux).
 NEXT_SLOT = {8: 10, 10: 13, 13: 15, 15: 17}
-# Modalité des cours magistraux (toujours sur un créneau, en direct).
+# Modalité des cours magistraux (toujours sur un créneau, en direct). Un réglage `cm` vaut 'presentiel'
+# (tous en présentiel), 'distance' (tous à distance possible) ou la liste des CM imposés en présentiel,
+# par exemple ['COURS 1'] ; les autres peuvent alors être à distance.
 CM_MODES = {'presentiel': 'CM en présentiel', 'distance': 'CM possibles à distance'}
+
+
+def cm_in_person(cm, k):
+    """Le CM d'indice k doit-il être en présentiel ?"""
+    if isinstance(cm, str):
+        return cm != 'distance'
+    return PROGRAM[k] in set(cm)
+
+
+def normalize_cm(cm):
+    """Liste vide → 'distance', les 4 CM → 'presentiel', sinon liste triée dans l'ordre du programme."""
+    if isinstance(cm, str):
+        return cm
+    chosen = [PROGRAM[k] for k in CM if PROGRAM[k] in set(cm)]
+    return 'distance' if not chosen else 'presentiel' if len(chosen) == len(CM) else chosen
+
+
+def cm_label(cm):
+    cm = normalize_cm(cm)
+    if isinstance(cm, str):
+        return CM_MODES.get(cm, cm)
+    names = ', '.join(c.replace('COURS ', 'cours ') for c in cm)
+    return f'CM en présentiel : {names} ; autres à distance possible'
 COLUMNS = ['Date', 'Début', 'Fin', 'Bloc', 'Séance', 'Type', 'Partie', 'Groupes', 'Intervenant',
            'Responsable', 'Modalité', 'Durée (h)', 'Créneau', 'Salle']
 
@@ -165,12 +198,18 @@ def block_capacity(d, block, cm='presentiel'):
     neighbour = ss.paire.astype(bool) & (ss.unite != 'A')
     positions = int((~neighbour).sum())
     rotated = set(ss.loc[neighbour & (ss.regle == 'rotation'), 'paire'])
-    # Un CM occupe tous les groupes : sur une paire en rotation, il bloque les deux créneaux.
-    # Les CM étant en présentiel, on compte les positions présentielles hors rotation disponibles.
-    single = int(((~ss.paire.isin(rotated)) & (~ss.distance | (cm == 'distance')) & ~neighbour).sum())
-    k = n_cm(cm)
-    cm_loss = min(k, single) + 2 * max(0, k - single)
-    return positions, positions + len(rotated) - (cm_loss - k)
+    # Un CM occupe tous les groupes : sur une paire en rotation, il bloque les deux créneaux. Les CM
+    # imposés en présentiel prennent d'abord les positions présentielles hors rotation, les autres
+    # n'importe quelle position hors rotation ; au-delà, chaque CM coûte deux créneaux.
+    free = (~ss.paire.isin(rotated)) & ~neighbour
+    single_pres = int((free & ~ss.distance).sum())
+    single_all = int(free.sum())
+    p = sum(cm_in_person(cm, k) for k in CM)
+    f = len(CM) - p
+    a = min(p, single_pres)
+    b = min(f, single_all - a)
+    cm_loss = a + 2 * (p - a) + b + 2 * (f - b)
+    return positions, positions + len(rotated) - (cm_loss - n_cm(cm))
 
 
 class Model:
@@ -203,11 +242,12 @@ class Model:
                     options={'time_limit': max(1.0, seconds), 'mip_rel_gap': 0.0})
 
 
-def _build(team, owners, mapping, blocked, d, complete, cm='presentiel'):
+def _build(team, owners, mapping, blocked, d, complete, cm='presentiel', priority='distance'):
     """Construit le modèle. complete=True : toutes les séances, dans l'ordre exact.
     complete=False : séances facultatives (maximiser la couverture), ordre relatif respecté."""
     people = {t['nom']: t for t in team}
     blocked = set(map(tuple, blocked))
+    w_dist, w_other = weights(priority)
     m = Model()
     records = {}
     seq = {}
@@ -230,11 +270,11 @@ def _build(team, owners, mapping, blocked, d, complete, cm='presentiel'):
                         continue
                     if (n, s.id) in blocked:
                         continue
-                    if s.distance and ((k in CM and cm == 'presentiel') or k == TP
+                    if s.distance and ((k in CM and cm_in_person(cm, k)) or k == TP
                                        or not people.get(n, {}).get('distance', True)):
                         continue
                     # CM à distance autorisés : pas de pénalité, les créneaux présentiels vont aux TD.
-                    penalty = DISTANCE_WEIGHT * int(s.distance) * int(k not in CM)
+                    penalty = w_dist * int(s.distance) * int(k not in CM) + w_other * int(s.unite != 'A')
                     cost = len(members) * (penalty - (0 if complete else COVER_WEIGHT))
                     v = m.var(cost)
                     vmap[j] = v
@@ -404,7 +444,8 @@ def allocate(team, b3=None, shared=False, owners=None, available=None, cm='prese
     return dict(zip(sum(GROUPS.values(), []), names)), owner
 
 
-def generate(team, owners, mapping, blocked=(), available=None, seconds=20, shared=False, cm='presentiel'):
+def generate(team, owners, mapping, blocked=(), available=None, seconds=20, shared=False, cm='presentiel',
+             priority='distance'):
     d = prepare(available)
     for b, gg in GROUPS.items():
         positions, most = block_capacity(d, b, cm)
@@ -415,7 +456,7 @@ def generate(team, owners, mapping, blocked=(), available=None, seconds=20, shar
             if k * 11 > most - n_cm(cm):
                 return None, (f'{n} : {k} groupes dans {b} nécessitent {k * 11} créneaux TD/TP, mais seulement '
                               f'{most - n_cm(cm)} hors CM. Modifier la répartition ou les créneaux.')
-    built, err = _build(team, owners, mapping, blocked, d, complete=True, cm=cm)
+    built, err = _build(team, owners, mapping, blocked, d, complete=True, cm=cm, priority=priority)
     if err:
         return None, err
     m, records = built
@@ -427,7 +468,7 @@ def generate(team, owners, mapping, blocked=(), available=None, seconds=20, shar
     errors = validate(df, team, owners, mapping, blocked, available, cm)
     if errors:
         return None, 'Validation : ' + '; '.join(errors)
-    return df, ('Minimum de distanciel puis de jours de présence démontré pour cette répartition.' if res.status == 0
+    return df, ('Optimum démontré pour cette répartition.' if res.status == 0
                 else 'Planning réalisable vérifié ; optimalité non démontrée.')
 
 
@@ -459,7 +500,7 @@ def validate(df, team, owners, mapping, blocked=(), available=None, cm='presenti
         typ = session_type(i)
         if r['Type'] != typ or r['Durée (h)'] != 2:
             issues.append('Type ou durée incorrecte')
-        if (typ == 'TP' or (typ == 'CM' and cm == 'presentiel')) and dist:
+        if (typ == 'TP' or (typ == 'CM' and cm_in_person(cm, i))) and dist:
             issues.append('CM/TP à distance')
         if typ == 'CM' and (cm_owner(owners, b, i) != n or g.split(' / ') != GROUPS[b]):
             issues.append('CM incorrect')
@@ -492,11 +533,11 @@ def validate(df, team, owners, mapping, blocked=(), available=None, cm='presenti
 
 
 def search_planning(team, owners, b3=None, blocked=(), available=None, seconds=30, shared=False, cm='presentiel',
-                    progress=None):
+                    progress=None, priority='distance'):
     """progress(fraction, texte) : appelé après chaque répartition testée."""
     start = _time.monotonic()
     best = best_mapping = best_b3 = None
-    best_cost = (float('inf'), float('inf'))
+    best_cost = (float('inf'),) * 3
     tested = 0
     all_proven = True
     d = prepare(available)
@@ -523,20 +564,23 @@ def search_planning(team, owners, b3=None, blocked=(), available=None, seconds=3
         if progress:
             progress(min(1.0, (_time.monotonic() - start) / seconds),
                      f'{tested} répartition(s) testée(s)' + (' — un planning trouvé' if best is not None else ''))
-        df, msg = generate(team, owners, mapping, blocked, available, seconds=min(remaining, 10), cm=cm)
+        df, msg = generate(team, owners, mapping, blocked, available, seconds=min(remaining, 10), cm=cm,
+                           priority=priority)
         if df is None:
             if 'temps imparti' in msg or msg.startswith('Validation :'):
                 all_proven = False
             continue
         mt = metrics(df)
-        cost = (mt['distance_h'] // 2, mt['venues'])
+        other = int((df['Créneau'] != 'A').sum())
+        cost = ((mt['distance_h'] // 2, other) if priority != 'creneaux_a' else (other, mt['distance_h'] // 2)) + (mt['venues'],)
         if cost < best_cost:
             best, best_mapping, best_b3, best_cost = df, mapping, owner, cost
         if 'démontré pour' not in msg:
             all_proven = False
-        if cost[0] == lower and 'démontré pour' in msg:
-            return best, best_mapping, best_b3, (f'Planning vérifié : minimum de distanciel démontré, jours de présence '
-                                                 f'minimisés pour cette répartition ({tested} affectation(s) testée(s)).')
+        if priority != 'creneaux_a' and cost[0] == lower and 'démontré pour' in msg:
+            return best, best_mapping, best_b3, (f'Planning vérifié : minimum de distanciel démontré ; créneaux A puis '
+                                                 f'jours de présence optimisés pour cette répartition '
+                                                 f'({tested} affectation(s) testée(s)).')
     if best is not None:
         return best, best_mapping, best_b3, (f'Planning vérifié ({tested} affectation(s) testée(s)). '
                                              + ('Optimum démontré.' if all_proven else 'Optimalité globale non démontrée.'))
@@ -549,7 +593,8 @@ def search_planning(team, owners, b3=None, blocked=(), available=None, seconds=3
                               + f' ({tested} affectation(s) testée(s)).')
 
 
-def partial_planning(team, owners, b3=None, blocked=(), available=None, seconds=20, cm='presentiel'):
+def partial_planning(team, owners, b3=None, blocked=(), available=None, seconds=20, cm='presentiel',
+                     priority='distance'):
     """Affectation de référence équilibrée ; maximise les séances couvertes, puis le présentiel."""
     d = prepare(available)
     positive = sorted([t for t in team if t['groupes'] > 0], key=lambda t: -t['groupes'])
@@ -563,7 +608,7 @@ def partial_planning(team, owners, b3=None, blocked=(), available=None, seconds=
             b = max((b for b in remaining if remaining[b]), key=lambda b: (-used[b], len(remaining[b])))
             mapping[remaining[b].pop(0)] = n
             used[b] += 1
-    built, _ = _build(team, owners, mapping, blocked, d, complete=False, cm=cm)
+    built, _ = _build(team, owners, mapping, blocked, d, complete=False, cm=cm, priority=priority)
     m, records = built
     if not records:
         return None, mapping, owner, 'Aucun créneau utilisable.'

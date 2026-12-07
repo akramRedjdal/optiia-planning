@@ -82,6 +82,8 @@ def clamp(rows, owners, available, cm='presentiel'):
 
 
 def run_one(people, owners, sc, var, seconds=45, lunch=True, tries=6, cm='presentiel'):
+    """cm : clé de STUDY_CM."""
+    key, cm = cm, STUDY_CM[cm]
     available = available_for(sc, lunch=lunch)
     rows = clamp(desired_loads(people, var['charge']), owners, available, cm)
     msg = ''
@@ -91,8 +93,8 @@ def run_one(people, owners, sc, var, seconds=45, lunch=True, tries=6, cm='presen
         if df is not None:
             mt = metrics(df)
             loads = {t['nom']: t['groupes'] for t in team if t['groupes'] > 0}
-            return dict(code=code(sc, var, cm), scenario=sc['code'], variante=var['code'], cm=cm,
-                        titre=title(sc, var, cm), faisable=True,
+            return dict(code=code(sc, var, key), scenario=sc['code'], variante=var['code'], cm=key,
+                        titre=title(sc, var, key), faisable=True,
                         recrues=sum(n.startswith(RECRUIT) for n in loads), intervenants_td=len(loads),
                         charges=loads, b3=b3, mapping=mapping, message=msg, **mt,
                         team=[{k: t.get(k) for k in ('nom', 'statut', 'groupes', 'max', 'distance')} for t in team],
@@ -103,12 +105,16 @@ def run_one(people, owners, sc, var, seconds=45, lunch=True, tries=6, cm='presen
             break
         r = max(cand, key=lambda r: (r['groupes'], r['statut'] != 'Coordination'))
         r['groupes'] -= 1
-    return dict(code=code(sc, var, cm), scenario=sc['code'], variante=var['code'], cm=cm,
-                titre=title(sc, var, cm), faisable=False, message=msg)
+    return dict(code=code(sc, var, key), scenario=sc['code'], variante=var['code'], cm=key,
+                titre=title(sc, var, key), faisable=False, message=msg)
 
 
-CM_SHORT = {'presentiel': 'P', 'distance': 'D'}
-CM_LABEL = {'presentiel': 'CM en présentiel', 'distance': 'CM à distance possibles'}
+# Modalités des CM comparées : clé → réglage du solveur.
+STUDY_CM = {'presentiel': 'presentiel', 'cours1': ['COURS 1'], 'distance': 'distance'}
+CM_SHORT = {'presentiel': 'P', 'cours1': '1', 'distance': 'D'}
+CM_LABEL = {'presentiel': 'CM en présentiel', 'cours1': 'Cours 1 en présentiel, autres à distance possible',
+            'distance': 'CM à distance possibles'}
+CM_SHORT_LABEL = {'presentiel': 'présentiel', 'cours1': 'cours 1 en présentiel', 'distance': 'à distance possible'}
 
 
 def code(sc, var, cm):
@@ -119,7 +125,7 @@ def title(sc, var, cm):
     return f"{sc['titre']} · {CM_LABEL[cm]} · {var['titre']}"
 
 
-def combos(owners, people, cms=('presentiel', 'distance'), scenarios=None, variantes=None, lunch=True):
+def combos(owners, people, cms=('presentiel', 'cours1', 'distance'), scenarios=None, variantes=None, lunch=True):
     """Combinaisons à calculer ; une variante qui ne change aucune charge après bornage est omise."""
     out = []
     for cm in cms:
@@ -127,7 +133,7 @@ def combos(owners, people, cms=('presentiel', 'distance'), scenarios=None, varia
             av = available_for(sc, lunch=lunch)
             seen = []
             for var in (variantes or VARIANTES):
-                loads = [r['groupes'] for r in clamp(desired_loads(people, var['charge']), owners, av, cm)]
+                loads = [r['groupes'] for r in clamp(desired_loads(people, var['charge']), owners, av, STUDY_CM[cm])]
                 if loads in seen:
                     continue
                 seen.append(loads)
@@ -136,7 +142,7 @@ def combos(owners, people, cms=('presentiel', 'distance'), scenarios=None, varia
 
 
 def run_study(people, owners, seconds=45, lunch=True, progress=None, scenarios=None, variantes=None,
-              cms=('presentiel', 'distance')):
+              cms=('presentiel', 'cours1', 'distance')):
     results = []
     todo = combos(owners, people, cms, scenarios, variantes, lunch)
     for i, (sc, var, cm) in enumerate(todo):
@@ -158,7 +164,7 @@ def summary(results):
                      'Heures-groupe TD/TP à distance': r['distance_h'], 'Jours de présence (total)': r['venues'],
                      'Jours de présence max. (vacataire)': r['venues_max'],
                      'Jours avec 2 séances enchaînées': r['enchainements'],
-                     'Séances sur créneau d’une autre unité': r['voisins'],
+                     'Séances hors créneau A': hors_a(r),
                      'Charges (groupes)': ', '.join(f'{n} {g}' for n, g in named.items())})
     return pd.DataFrame(rows)
 
@@ -205,7 +211,8 @@ def excel_export(results, owners):
     import io
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine='openpyxl') as xl:
-        summary(results).to_excel(xl, sheet_name='Synthèse', index=False)
+        synthesis(results).to_excel(xl, sheet_name='Synthèse', index=False)
+        summary(results).to_excel(xl, sheet_name='Détail', index=False)
         for r in results:
             if not r['faisable']:
                 continue
@@ -291,3 +298,75 @@ def slot_counts(usage):
             bits.append(f'{c} pris {n}')
         parts.append(f"{b} : " + ', '.join(bits))
     return ' · '.join(parts)
+
+
+def hors_a(r):
+    p = r.get('planning') or []
+    return sum(x.get('Créneau', 'A') != 'A' for x in p)
+
+
+VAR_SHORT = {'V1': '1', 'V2': 'jusqu’à 2', 'V3': 'jusqu’à 4'}
+
+
+def synthesis(results):
+    """Tableau compact façon présentation : une ligne par combinaison calculée."""
+    sc_title = {x['code']: x['titre'] for x in SCENARIOS}
+    rows = []
+    for r in results:
+        if not r.get('faisable'):
+            continue
+        rows.append({'Scénario': r['code'], 'Créneaux': sc_title.get(r['scenario'], r['scenario']),
+                     'CM': CM_SHORT_LABEL.get(r.get('cm'), r.get('cm')),
+                     'Groupes par intervenant': VAR_SHORT.get(r['variante'], r['variante']),
+                     'À recruter': r['recrues'], 'TD à distance (h/groupe)': round(r['distance_h'] / 14, 1),
+                     'Jours de présence': r['venues'], 'Max. pour un vacataire': r['venues_max'],
+                     'Séances hors créneau A': hors_a(r)})
+    return pd.DataFrame(rows)
+
+
+def key_points(results):
+    """Conclusions chiffrées générées à partir des résultats (formulées seulement si les lignes existent)."""
+    t = synthesis(results)
+    if t.empty:
+        return []
+    get = {(r['scenario'], r.get('cm'), r['variante']): r for r in results if r.get('faisable')}
+    sc_title = {x['code']: x['titre'] for x in SCENARIOS}
+    pts = []
+    best = t['À recruter'].min()
+    win = t[t['À recruter'] == best]
+    simplest = win.sort_values(['Scénario']).iloc[0]
+    pts.append(f"**Recrutement minimal : {best} renfort(s)**, par exemple avec « {simplest['Créneaux']} », CM "
+               f"{simplest['CM']}, intervenants à {simplest['Groupes par intervenant']} groupe(s).")
+    for var in ('V1', 'V2', 'V3'):
+        a, b = get.get(('S1', 'presentiel', var)), get.get(('S1', 'distance', var))
+        if a and b and a['distance_h'] != b['distance_h']:
+            pts.append(f"**CM à distance possibles** : TD à distance {a['distance_h'] / 14:.1f} → "
+                       f"{b['distance_h'] / 14:.1f} h par groupe (créneaux A seuls), sans rien demander aux autres unités.")
+            c = get.get(('S1', 'cours1', var))
+            if c:
+                pts.append(f"**Cours 1 en présentiel imposé** : {c['distance_h'] / 14:.1f} h par groupe, "
+                           + ('sans coût.' if c['distance_h'] == b['distance_h'] else
+                              f"soit {(c['distance_h'] - b['distance_h']) / 14:+.1f} h par groupe."))
+            break
+    for cm in ('distance', 'cours1', 'presentiel'):
+        a, b = get.get(('S1', cm, 'V1')), get.get(('S1', cm, 'V2'))
+        if a and b and a['recrues'] != b['recrues']:
+            pts.append(f"**Charges acceptées** : intervenants à 1 groupe → {a['recrues']} renfort(s) ; jusqu’à 2 → "
+                       f"{b['recrues']}.")
+            break
+    for sc in ('S2', 'S3', 'S4', 'S5'):
+        for cm in ('distance', 'cours1', 'presentiel'):
+            ref = min((get[k] for k in get if k[0] == 'S1' and k[1] == cm), key=lambda r: r['recrues'], default=None)
+            alt = min((get[k] for k in get if k[0] == sc and k[1] == cm), key=lambda r: r['recrues'], default=None)
+            if ref and alt:
+                bits = []
+                if alt['recrues'] != ref['recrues']:
+                    bits.append(f"{alt['recrues'] - ref['recrues']:+d} renfort(s)")
+                if alt['distance_h'] != ref['distance_h']:
+                    bits.append(f"{(alt['distance_h'] - ref['distance_h']) / 14:+.1f} h de TD à distance par groupe")
+                if alt['venues'] != ref['venues']:
+                    bits.append(f"{alt['venues'] - ref['venues']:+d} jours de présence")
+                pts.append(f"**{sc_title[sc]}** (CM {CM_SHORT_LABEL[cm]}, meilleur cas) par rapport aux créneaux A seuls : "
+                           + (', '.join(bits) if bits else 'aucun gain') + '.')
+                break
+    return pts
