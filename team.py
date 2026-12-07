@@ -1,21 +1,17 @@
-"""Équipe par défaut (liste d'intervenants transmise pour 2026–2027).
+"""Équipe par défaut (2026–2027) : équipe de l'année précédente, plus Andrea Persici en dépannage.
 
-groupes : charge prévue (B3 compris pour un coordinateur) ; max : nombre de groupes accepté.
-Dépannage : peut prendre un groupe au plus, éventuellement moins.
+groupes : charge prévue (B3 compris pour un coordinateur) ; max : nombre de groupes accepté
+(None = pas de limite déclarée). Dépannage : un groupe au plus, éventuellement moins.
 """
 TEAM = [
-    ('Akram', 'Coordination', 3, 3),
-    ('Igor', 'Coordination', 2, 3),
-    ('Giovanni Chierchia', 'Volontaire', 2, 4),
-    ('Secil Ercan', 'Dépannage', 1, 1),
+    ('Akram', 'Coordination', 2, None),
+    ('Igor', 'Coordination', 2, None),
+    ('Giovanni Chierchia', 'Confirmé', 1, 4),
+    ('Selsabil-Belkis Bakhouche', 'Confirmé', 2, None),
+    ('Amani', 'Confirmé', 2, None),
+    ('Khaoula', 'Confirmé', 2, None),
+    ('Secil Ercan', 'Statut à vérifier', 2, None),
     ('Andrea Persici', 'Dépannage', 1, 1),
-    ('Benjamin Perret', 'Dépannage', 1, 1),
-    ('Clément Possoz', 'Dépannage', 1, 1),
-    ('Clément Chenevière', 'Dépannage', 1, 1),
-    # Absents de la liste transmise : à confirmer avant de leur attribuer des groupes.
-    ('Selsabil-Belkis Bakhouche', 'Statut à vérifier', 0, 0),
-    ('Amani', 'Statut à vérifier', 0, 0),
-    ('Khaoula', 'Statut à vérifier', 0, 0),
 ]
 
 
