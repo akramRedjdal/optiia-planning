@@ -367,6 +367,20 @@ with sb.expander('📊 Comparaison de scénarios'):
     study_cms = st.multiselect('Modalités des CM à comparer', list(scenarios.CM_LABEL), default=list(scenarios.CM_LABEL),
                                format_func=scenarios.CM_LABEL.get)
     run_study = st.button('Lancer la comparaison (≈ 1 min par combinaison)', disabled=not study_cms, use_container_width=True)
+    if st.session_state.get('study'):
+        st.download_button('Télécharger l’étude (JSON)', json.dumps(st.session_state.study, ensure_ascii=False),
+                           'etude_comparateur.json', 'application/json', use_container_width=True)
+    up_study = st.file_uploader('Importer une étude (JSON)', type='json', key='study_upload')
+    if up_study is not None and st.session_state.get('study_upload_name') != up_study.name + str(up_study.size):
+        try:
+            data = json.loads(up_study.getvalue().decode('utf-8'))
+            assert isinstance(data.get('results'), list)
+            scenarios.save(data['results'], data.get('meta', {}))
+            st.session_state.study = data
+            st.session_state.study_upload_name = up_study.name + str(up_study.size)
+            st.success(f"Étude importée : {sum(r.get('faisable', False) for r in data['results'])} combinaison(s).")
+        except Exception:
+            st.error('Fichier non reconnu : il faut un JSON produit par « Télécharger l’étude ».')
 
 with sb.expander('💾 Sauvegarde et import'):
     st.caption('Les réglages sont enregistrés automatiquement sur cet ordinateur.')
